@@ -1,0 +1,96 @@
+pragma cashscript ^0.14.0;
+
+bytes constant TAG_UPDATE = 0x01;
+bytes constant TAG_SETTLE = 0x02;
+
+function verifyStateTermination(bytes tokenCategory) {
+    for (int k = 0; k < tx.outputs.length; k++) {
+        require(tx.outputs[k].tokenCategory != tokenCategory,
+                "Close or Settle: channel NFT not terminated.");
+    }
+}
+
+function parseStateCommitment(bytes stateCommitment) returns (int, bytes32) {
+    bytes counter, bytes digest = stateCommitment.split(4);
+    return int(counter), unsafe_bytes32(digest);
+}
+
+// Notes:
+// - n=0 commits to nothing, meaning anyone can sweep the balance
+// - n < outputCount allows 3rd parties to pay in fees and take out change
+function settlementHash(bytes ledgerTokenCategory, int counter, int n) returns (bytes32) {
+    bytes pre = TAG_SETTLE + ledgerTokenCategory
+            + toPaddedBytes(counter, 4) + toPaddedBytes(n, 4);
+    for (int k = 0; k < n; k++) {
+        bytes satoshiAmount = toPaddedBytes(tx.outputs[k].value, 9);
+        bytes tokenCategory = tx.outputs[k].tokenCategory;
+        bytes nftCommitment = tx.outputs[k].nftCommitment;
+        bytes tokenAmount = toPaddedBytes(tx.outputs[k].tokenAmount, 9);
+        bytes lockingBytecode = tx.outputs[k].lockingBytecode;
+
+        pre = pre + satoshiAmount
+                  + toPaddedBytes(tokenCategory.length, 4) + tokenCategory
+                  + toPaddedBytes(nftCommitment.length, 4) + nftCommitment
+                  + tokenAmount
+                  + toPaddedBytes(lockingBytecode.length, 4) + lockingBytecode;
+    }
+    return sha256(pre);
+}
+
+contract Ledger(
+    bytes ledgerTokenCategory, // 33 bytes, mutable capability appended
+    int delay,
+    pubkey pubkeyA,
+    pubkey pubkeyB
+) {
+    function Update(
+        int nextCounter,    // signer: refuse < 0 or > 2147483647
+        bytes32 nextDigest,
+        datasig sigA,
+        datasig sigB
+    ) {
+        require(tx.inputs[this.activeInputIndex].tokenCategory == ledgerTokenCategory,
+                "Update: identity mismatch, use Close to recover");
+
+        int counter, bytes32 unused digest =
+            parseStateCommitment(tx.inputs[this.activeInputIndex].nftCommitment);
+        require(nextCounter > counter, "Update: commitment must advance");
+
+        bytes4 nextCounterSerialized = toPaddedBytes(nextCounter, 4);
+        require(tx.outputs[this.activeInputIndex].nftCommitment ==
+                nextCounterSerialized + nextDigest, "Update: commitment mismatch");
+
+        require(tx.outputs[this.activeInputIndex].lockingBytecode ==
+                tx.inputs[this.activeInputIndex].lockingBytecode, "Update: channel self-preservation");
+        require(tx.outputs[this.activeInputIndex].tokenCategory ==
+                tx.inputs[this.activeInputIndex].tokenCategory, "Update: channel self-preservation");
+        require(tx.outputs[this.activeInputIndex].value ==
+                tx.inputs[this.activeInputIndex].value, "Update: channel self-preservation");
+
+        bytes message = TAG_UPDATE + ledgerTokenCategory + nextCounterSerialized + nextDigest;
+        require(checkDataSig(sigA, message, pubkeyA), "Update: bad signature A");
+        require(checkDataSig(sigB, message, pubkeyB), "Update: bad signature B");
+    }
+
+    function Settle(int n) {
+        require(tx.inputs[this.activeInputIndex].tokenCategory == ledgerTokenCategory,
+                "Settle: identity mismatch, use Close to recover");
+
+        verifyStateTermination(ledgerTokenCategory); // Channel NFT must be terminated
+
+        int counter, bytes32 digest =
+            parseStateCommitment(tx.inputs[this.activeInputIndex].nftCommitment);
+        require(settlementHash(ledgerTokenCategory, counter, n) == digest, "Settle: shape does not match commitment");
+
+        require(this.age >= delay, "Settle: grace period not expired");
+    }
+
+    function Close(sig sigA, sig sigB) {
+        // No identity check: this branch allows cleaning up airdrops sent to the contract address.
+
+        verifyStateTermination(ledgerTokenCategory); // Channel NFT must be terminated
+
+        require(checkSig(sigA, pubkeyA), "Close: bad signature A");
+        require(checkSig(sigB, pubkeyB), "Close: bad signature B");
+    }
+}
