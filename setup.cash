@@ -3,16 +3,22 @@ pragma cashscript ^0.14.0;
 bytes constant TAG_TRIGGER = 0x03;
 bytes4 constant INITIAL_COUNTER = 0x00000000;
 
-function verifyStateTermination(bytes ledgerTokenCategory) {
-    for (int k = 0; k < tx.outputs.length; k++) {
-        require(tx.outputs[k].tokenCategory != ledgerTokenCategory,
+// Precondition: genesis created exactly one mutable NFT of the category and
+// no fungibles. Its only possible descendant is pinned here, so no survivor.
+function verifyStateTermination(bytes tokenCategory) {
+    if (tx.inputs[this.activeInputIndex].tokenCategory == tokenCategory) {
+        require(tx.outputs[this.activeInputIndex].tokenCategory == tokenCategory,
+                "Close: channel NFT not terminated.");
+        require(tx.outputs[this.activeInputIndex].lockingBytecode == 0x6a, // OP_RETURN
+                "Close: channel NFT not terminated.");
+        require(tx.outputs[this.activeInputIndex].value == 0,
                 "Close: channel NFT not terminated.");
     }
 }
 
 contract Setup(
     bytes ledgerTokenCategory,      // 33 bytes, mutable capability appended
-    bytes ledgerLockingBytecode,    // 35 bytes, the Ledger's P2SH32 script
+    bytes ledgerLockingBytecode,    // the Ledger's locking bytecode
     bytes32 initialDigest,          // settlement digest of state 0
     pubkey pubkeyA,
     pubkey pubkeyB
@@ -21,8 +27,7 @@ contract Setup(
         require(tx.inputs[this.activeInputIndex].tokenCategory == ledgerTokenCategory,
                 "Trigger: identity mismatch, use Close to recover");
 
-        // the target state is fixed at construction: this branch cannot jump
-        // ahead, so every activation shares one clock origin
+        // target state is fixed at construction: one clock origin
         require(tx.outputs[this.activeInputIndex].lockingBytecode ==
                 ledgerLockingBytecode, "Trigger: must become a ledger output");
         require(tx.outputs[this.activeInputIndex].tokenCategory ==
@@ -32,18 +37,15 @@ contract Setup(
         require(tx.outputs[this.activeInputIndex].value ==
                 tx.inputs[this.activeInputIndex].value, "Trigger: value must not move");
 
-        // outpoint-free authorisation: exchanged before funding, so a re-rolled
-        // funding signature cannot strand either party
+        // outpoint-free: exchanged before funding, survives a re-rolled funding txid
         bytes message = TAG_TRIGGER + ledgerTokenCategory + initialDigest;
         require(checkDataSig(sigA, message, pubkeyA), "Trigger: bad signature A");
         require(checkDataSig(sigB, message, pubkeyB), "Trigger: bad signature B");
     }
 
     function Close(sig sigA, sig sigB) {
-        // No identity check: this branch allows cleaning up airdrops sent to the
-        // contract address. Stays valid only while the burn below is unconditional.
-
-        verifyStateTermination(ledgerTokenCategory); // Channel NFT must be terminated
+        // No identity check: also sweeps airdrops sent to the contract address.
+        verifyStateTermination(ledgerTokenCategory);
 
         require(checkSig(sigA, pubkeyA), "Close: bad signature A");
         require(checkSig(sigB, pubkeyB), "Close: bad signature B");
