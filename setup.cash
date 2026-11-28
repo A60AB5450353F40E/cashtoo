@@ -17,7 +17,7 @@ function verifyStateTermination(bytes tokenCategory) {
 }
 
 contract Setup(
-    bytes ledgerTokenCategory,      // 33 bytes, mutable capability appended
+    bytes33 ledgerTokenCategory,    // 33 bytes, mutable capability appended
     bytes ledgerLockingBytecode,    // the Ledger's locking bytecode
     bytes32 initialDigest,          // settlement digest of state 0
     pubkey pubkeyA,
