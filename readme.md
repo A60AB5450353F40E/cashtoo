@@ -83,7 +83,7 @@ Used by this implementation, required by none of the protocol:
 
 ## The Channel Primitive
 
-Two contracts, both P2SH32 for compactness and collision resistance. Compiled code is 85 bytes (`Setup`) and 306 (`Ledger`) before constructor arguments; with arguments, both redeem scripts exceed P2S's 201-byte locking-bytecode cap, so P2SH is forced regardless of preference. P2SH20 works unchanged, but at 160-bit collision resistance; P2SH32 is the construction. Both take the category as `bytes33`, so the SDK rejects a bare 32-byte category at instantiation rather than silently building a channel that only both parties together could close. The appendices are the canonical source of both contracts; compile them with `cashc`.
+Two contracts, both P2SH32 for compactness and collision resistance. Compiled code is 85 bytes (`Setup`) and 306 (`Ledger`) before constructor arguments; with arguments, both redeem scripts exceed P2S's 201-byte locking-bytecode cap, so P2SH is forced regardless of preference. P2SH20 works unchanged, but its 160-bit hash gives only about 80 bits of collision resistance, where P2SH32 gives 128; P2SH32 is the construction. Both take the category as `bytes33`, so the SDK rejects a bare 32-byte category at instantiation rather than silently building a channel that only both parties together could close. The appendices are the canonical source of both contracts; compile them with `cashc`.
 
 **`Setup`** holds the funded pot. `Close` requires both parties' signatures over the real transaction. `Trigger` requires two datasigs over the state-0 commitment fixed at construction. The trigger exists only to defer the settlement timelock: if the funding output carried the settle branch, the clock would start at funding and an idle channel would expire. One hop of indirection means the clock starts only when a state is broadcast.
 
@@ -116,11 +116,11 @@ The order matters: a funding signature released before the trigger datasigs are 
 1. Agree the pot, `delay`, the initial split, and the `vout:0` coin whose txid is the category.
 2. Instantiate `Ledger`. Build the state-0 settlement shape and its digest. Instantiate `Setup`.
 3. Exchange the **trigger datasigs**, and verify the one received.
-4. Build the funding transaction, which **is** the genesis. Before signing, each party checks its inputs and its outputs: the `vout:0` coin whose txid is the category is among the inputs, with at least one coin of its own and none that it did not agree to spend; there is exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot that state 0 commits; its own change is among the outputs; no fungibles. A party whose initial balance is zero still contributes a coin, reclaimed as change.
+4. Build the funding transaction, which **is** the genesis. Before signing, each party checks its inputs and its outputs: the `vout:0` coin whose txid is the category is among the inputs, with at least one coin of its own and none that it did not agree to spend; there is exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot that state 0 commits; its own change is among the outputs, for the full amount due: its inputs less what it agreed to put into the pot and the fee; no fungibles. A party whose initial balance is zero still contributes a coin, reclaimed as change.
 5. Exchange funding signatures, each over its own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`. **Release yours only after step 3.**
 6. Broadcast and confirm. A party treats the channel as open when its own funding input is spent in a confirmed transaction — not by the txid, which the other party can re-roll, nor by finding the token.
 
-Because the pot is inside every digest, the funding amount must be exactly the pot; one satoshi off bricks state 0. The input check in step 4 is load-bearing: a funding transaction that spends the category's `vout:0` coin is the one transaction in which the category can come into being, so nobody can hold a minting NFT of it afterwards. The own-coins and change clauses bind a wallet that signs a counterparty-proposed funding — without them, a proposal can spend extra coins of yours and take the difference as its change; a wallet that builds the funding itself enforces them by construction. Whoever holds the other party's funding signature can broadcast at any later time, so a party that gives up on an open should spend its funding input elsewhere.
+Because the pot is inside every digest, the funding amount must be exactly the pot; one satoshi off bricks state 0. The input check in step 4 is load-bearing: a funding transaction that spends the category's `vout:0` coin is the one transaction in which the category can come into being, so nobody can hold a minting NFT of it afterwards. The own-coins and change clauses bind a wallet that signs a counterparty-proposed funding — without them, a proposal can spend extra coins of yours, or return less change than is due, and take the difference as its own change; a wallet that builds the funding itself enforces them by construction. Whoever holds the other party's funding signature can broadcast at any later time, so a party that gives up on an open should spend its funding input elsewhere.
 
 Step 3 before step 5 is the reason the trigger floats. A pre-signed trigger transaction would commit to the funding txid, which a co-funder controls until publication. Rerolling their input signature would strand the exit. A datasig commits to no outpoint and survives.
 
@@ -228,7 +228,7 @@ Revision 3.1's removal of the two implied checks changed no verdict on that sear
 | Stale `Close` | no update after releasing a `Close` signature |
 | `Close` flag abuse | signer accepts only `SIGHASH_ALL \| SIGHASH_UTXOS` |
 | Funding hostage | trigger datasigs exchanged before funding signatures are released |
-| Funding over-spend | signer spends only coins it agreed to, and receives its own change |
+| Funding over-spend | signer spends only coins it agreed to, and receives its own change in full |
 
 The contract's bounds imply $m > i$ and $n > i$. A shape with $n = i + 1$ pins the burn but no payout, handing the pot to whoever settles; signers set $n$ to the shape's full output count, at least $i + 2$ — a payout at index $n$ or beyond falls outside the hash, and the balance check is the guard against a short shape. The balance, the exclusion of foreign burns outside a deliberate batch, the ledgers-only input prefix, and the per-party shares remain signer rules.
 
@@ -450,7 +450,7 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 
 **Genesis**
 - Follow Preparation's order: trigger datasigs exchanged and verified **before** any funding signature is released. Whoever holds your funding signature can broadcast later; if you abandon an open, spend your funding input elsewhere.
-- Before signing the funding, check inputs and outputs: the category's `vout:0` coin is among the inputs, with at least one coin of your own and none you did not agree to spend; exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot state 0 commits; your own change is among the outputs; no fungibles. A wallet that signs a counterparty-proposed funding must check the own-coins and change clauses; one that builds the funding itself enforces them by construction. The contracts never read the genesis commitment; `Trigger` writes the first 36-byte commitment.
+- Before signing the funding, check inputs and outputs: the category's `vout:0` coin is among the inputs, with at least one coin of your own and none you did not agree to spend; exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot state 0 commits; your own change is among the outputs, for the full amount due to you; no fungibles. A wallet that signs a counterparty-proposed funding must check the own-coins and change clauses; one that builds the funding itself enforces them by construction. The contracts never read the genesis commitment; `Trigger` writes the first 36-byte commitment.
 - Sign your own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`; treat the channel open when your own input is spent in a confirmed transaction — not by txid or by finding the token.
 - $1 \le$ `delay` $\le 65535$, sized above the worst-case close path; the effective response window is `delay − 1`, so use at least 2. `delay` is a raw BIP68 operand: 0, 65536, bit 22 and bit 31 all remove or distort the window.
 
@@ -500,6 +500,8 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
   since 2018, not the capability itself. Dependencies notes the preimage-
   revelation substitute for introspection and what it could not do (other
   inputs' prevout values, which batch coverage relies on). Contracts unchanged.
+- Corrections to the new text: P2SH20 collision resistance stated as ~80 bits
+  (birthday bound), and the funding change clause now requires the full amount due.
 
 **Revision 3.1**
 - Contract: removed the explicit `m > i` / `n > i` checks (306 bytes) — implied
