@@ -1,11 +1,11 @@
 # Cashtoo: Eltoo Channels on Bitcoin Cash
 
     Author: bitcoincashautist, mainnet_pat
-    Last Edit Date: 2026-11-29 (revision 3.1)
+    Last Edit Date: 2026-11-29 (revision 3.2)
 
 **Abstract.** The Lightning Network (LN) invalidates superseded channel states by punishment: the party who broadcasts a stale state forfeits the channel balance. This requires asymmetric, per-state "toxic" data, forbids channel extension beyond two participants, and forces fee estimation at signing time. The simpler construction, eltoo, replaces punishment with supersession — any later state may respend any earlier one — but it has remained undeployed on Bitcoin (BTC) because it requires `SIGHASH_ANYPREVOUT`, which is still unactivated.
 
-In this work, we present an equivalent capability on Bitcoin Cash (BCH) without any sighash change. An *outpoint-free authorisation* is obtained by combining `OP_CHECKDATASIG` over a contract-constructed message with native introspection over the spending transaction, giving floating transactions by composition rather than by a new signature flag. Channel state is held in a mutable CashToken NFT, which makes the channel address stable, the state unforgeable, and the watchtower payload a single non-toxic tuple of constant size.
+Bitcoin Cash (BCH) has had an equivalent capability by composition since 2018: Lundeberg showed in 2019 that `OP_CHECKDATASIG` covenants emulate `SIGHASH_NOINPUT`, naming eltoo as the application. In this work, we present a compact, validated construction of that capability, without any sighash change. An *outpoint-free authorisation* is obtained by combining `OP_CHECKDATASIG` over a contract-constructed message with native introspection over the spending transaction, giving floating transactions ergonomically rather than by preimage surgery. Channel state is held in a mutable CashToken NFT, which makes the channel address stable, the state unforgeable, and the watchtower payload a single non-toxic tuple of constant size.
 
 The resulting construction is simpler to implement than LN, permits extension beyond two participants, removes fee estimation from the signing path, and requires no consensus change.
 
@@ -25,7 +25,9 @@ It also needs transactions that can bind to any previous output with a matching 
 
 BCH took the other path. It declined SegWit and deployed capabilities instead: `OP_CHECKDATASIG`[\[5\]](https://documentation.cash/protocol/forks/op_checkdatasig.html) in 2018, native introspection[\[6\]](https://gitlab.com/GeneralProtocols/research/chips/-/blob/master/CHIP-2021-02-Add-Native-Introspection-Opcodes.md) and 64-bit integers[\[10\]](https://gitlab.com/GeneralProtocols/research/chips/-/blob/master/CHIP-2021-02-Bigger-Script-Integers.md) in 2022, CashTokens[\[7\]](https://cashtokens.org/docs/spec/chip) in 2023, targeted VM limits[\[8\]](https://github.com/bitjson/bch-vm-limits/) and 10,000-byte integers[\[9\]](https://github.com/bitjson/bch-bigint/) in 2025, then bounded loops[\[11\]](https://github.com/bitjson/bch-loops), functions[\[12\]](https://github.com/bitjson/bch-functions), bitwise operations[\[13\]](https://github.com/bitjson/bch-bitwise) and P2S[\[14\]](https://github.com/bitjson/bch-p2s) in 2026.
 
-Checkdatasig, native introspection and CashTokens are what make this work. Checkdatasig lets signers authorise a Script-built message. Introspection lets the contract verify the *shape* of the transaction that spends it. CashTokens provide an unforgeable per-channel identifier and a commitment holding channel state on a UTXO whose address never changes. Together they let a signature authorise a **state** rather than a transaction, which is what `SIGHASH_NOINPUT` was for.
+The composition was known before it was practical. In 2019 Lundeberg[\[21\]](https://gist.github.com/markblundeberg/79db7714c38bbba114dc192324f8382b) showed that `OP_CHECKDATASIG` covenants emulate `SIGHASH_NOINPUT` on BCH: the owner signs only the output-committing suffix of the sighash, anyone supplies a covenant signature over the full preimage, and the input references float. He named eltoo as the application, including a variant where the owner signs additional data outside the transaction — avoiding eltoo's locktime repurposing, as this construction does. Strictly, the primitive needed only `OP_CHECKDATASIG` and the string opcodes, live since 2018. What was missing was ergonomics: the preimage had to fit a 520-byte stack item, capping the script near 361 bytes without `OP_CODESEPARATOR` tricks; every field cost `OP_SPLIT` arithmetic; and state had to live in the script, moving the address each update.
+
+Checkdatasig, native introspection and CashTokens are what make this construction **compact**. Checkdatasig lets signers authorise a Script-built message. Introspection lets the contract verify the *shape* of the transaction that spends it. CashTokens provide an unforgeable per-channel identifier and a commitment holding channel state on a UTXO whose address never changes. Together they let a signature authorise a **state** rather than a transaction, which is what `SIGHASH_NOINPUT` was for.
 
 ## Comparison With a Lightning Port
 
@@ -63,6 +65,8 @@ Required by the protocol:
 | `OP_CHECKSEQUENCEVERIFY`[\[15\]](https://github.com/bitcoin/bips/blob/master/bip-0068.mediawiki)[\[16\]](https://github.com/bitcoin/bips/blob/master/bip-0112.mediawiki) | 2016 | the settlement delay |
 
 CashTokens have a substitute. State could live in the script, as a simulated-state covenant that advances its own script hash. That costs a moving address, per-state script matching and an $O(n)$ watchtower payload. The rest of this paper assumes the NFT.
+
+Introspection also has a substitute: the preimage-revelation covenants of [\[21\]](https://gist.github.com/markblundeberg/79db7714c38bbba114dc192324f8382b), at the cost of the 520-byte stack-item limit, per-field parsing, and no access to other inputs' prevout values — which is what this construction's batch coverage relies on. The tables list what this implementation requires, not the minimum for eltoo on BCH.
 
 Used by this implementation, required by none of the protocol:
 
@@ -245,7 +249,7 @@ The eltoo update layer is implementable on BCH today, with no consensus change. 
 
 The result is simpler than Lightning: one stored tuple instead of per-state data, a uniform reaction, an $O(1)$ non-toxic watchtower payload, fees appended at broadcast, and no secret whose leak costs funds. It is not free. Punishment becomes liveness, settlement must be pre-agreed, and griefing is cheap.
 
-Where BTC still waits on a signature flag, BCH gets the primitive by composition.
+Where BTC still waits on a signature flag, BCH has had the primitive by composition since 2018[\[21\]](https://gist.github.com/markblundeberg/79db7714c38bbba114dc192324f8382b); this work makes it a compact, validated construction.
 
 ## Appendix A — `Setup`
 
@@ -489,6 +493,14 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 
 ## Revisions
 
+**Revision 3.2**
+- Prior art credited: Lundeberg's 2019 `CHECKDATASIG`-covenant emulation of
+  `SIGHASH_NOINPUT`[21], which named eltoo as its application. The abstract and
+  conclusion now claim a compact, validated construction of a capability known
+  since 2018, not the capability itself. Dependencies notes the preimage-
+  revelation substitute for introspection and what it could not do (other
+  inputs' prevout values, which batch coverage relies on). Contracts unchanged.
+
 **Revision 3.1**
 - Contract: removed the explicit `m > i` / `n > i` checks (306 bytes) — implied
   by the transaction bounds, since the ledger's input and its burn carry tokens
@@ -535,7 +547,7 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 
 ## Acknowledgments
 
-The update layer is Decker, Russell & Osuntokun's[\[3\]](https://blockstream.com/eltoo.pdf). The outpoint-free authorisation pattern is adapted from the BCH/Monero swaplock, which uses adaptor signatures[\[19\]](https://raw.githubusercontent.com/LLFourn/one-time-VES/master/main.pdf) where this construction uses plain data signatures. Thanks to the CashScript maintainers for user-defined functions, and to the CashTokens authors for the commitment field the state lives in.
+The update layer is Decker, Russell & Osuntokun's[\[3\]](https://blockstream.com/eltoo.pdf). The outpoint-free authorisation pattern is Lundeberg's 2019 `CHECKDATASIG`-covenant emulation of `SIGHASH_NOINPUT`[\[21\]](https://gist.github.com/markblundeberg/79db7714c38bbba114dc192324f8382b), which named eltoo as its application; the BCH/Monero swaplock carried the idea into native introspection, using adaptor signatures[\[19\]](https://raw.githubusercontent.com/LLFourn/one-time-VES/master/main.pdf) where this construction uses plain data signatures. Thanks to the CashScript maintainers for user-defined functions, and to the CashTokens authors for the commitment field the state lives in.
 
 ## References
 
@@ -559,3 +571,4 @@ The update layer is Decker, Russell & Osuntokun's[\[3\]](https://blockstream.com
 18. CashScript language reference, https://cashscript.org/docs/language/contracts
 19. Fournier, L.: One-Time Verifiably Encrypted Signatures A.K.A. Adaptor Signatures, https://raw.githubusercontent.com/LLFourn/one-time-VES/master/main.pdf
 20. CHIP: Unconfirmed Transaction Chain Limit, Software Verde (Josh Green et al.), https://github.com/softwareverde/bitcoin-cash-chips/blob/master/unconfirmed-transaction-chain-limit.md
+21. Lundeberg, M.B.: BCH floating transactions: SIGHASH_NOINPUT emulation using CHECKDATASIG covenants (2019), https://gist.github.com/markblundeberg/79db7714c38bbba114dc192324f8382b
