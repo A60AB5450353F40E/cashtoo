@@ -1,9 +1,7 @@
 # Cashtoo: Eltoo Channels on Bitcoin Cash
 
-    Author: bitcoincashautist
-    Last Edit Date: 2026-11-28 (revision 3)
-
-> **Review status.** Revision 3 changes the `Ledger` contract (now 316 bytes compiled) to bound the settling transaction against the signer's prefix counts. The settlement **digest format is unchanged from revision 2**; only the transaction-shape bounds are new. The capacity figures below split in two: the padded ceiling is fixed by the 10,000-byte preimage and stands; the **unpadded line is op-cost-bound and must be re-measured on the 316-byte build**. The Validation section flags what is pending.
+    Author: bitcoincashautist, mainnet_pat
+    Last Edit Date: 2026-11-29 (revision 3.1)
 
 **Abstract.** The Lightning Network (LN) invalidates superseded channel states by punishment: the party who broadcasts a stale state forfeits the channel balance. This requires asymmetric, per-state "toxic" data, forbids channel extension beyond two participants, and forces fee estimation at signing time. The simpler construction, eltoo, replaces punishment with supersession — any later state may respend any earlier one — but it has remained undeployed on Bitcoin (BTC) because it requires `SIGHASH_ANYPREVOUT`, which is still unactivated.
 
@@ -81,7 +79,7 @@ Used by this implementation, required by none of the protocol:
 
 ## The Channel Primitive
 
-Two contracts, both P2SH32 for compactness and collision resistance. Compiled code is 85 bytes (`Setup`) and 316 (`Ledger`) before constructor arguments; with arguments, both redeem scripts exceed P2S's 201-byte locking-bytecode cap, so P2SH is forced regardless of preference. P2SH20 works unchanged. Both take the category as `bytes33`, so the SDK rejects a bare 32-byte category at instantiation rather than silently building a channel that only both parties together could close.
+Two contracts, both P2SH32 for compactness and collision resistance. Compiled code is 85 bytes (`Setup`) and 306 (`Ledger`) before constructor arguments; with arguments, both redeem scripts exceed P2S's 201-byte locking-bytecode cap, so P2SH is forced regardless of preference. P2SH20 works unchanged. Both take the category as `bytes33`, so the SDK rejects a bare 32-byte category at instantiation rather than silently building a channel that only both parties together could close. The appendices are the canonical source of both contracts; compile them with `cashc`.
 
 **`Setup`** holds the funded pot. `Close` requires both parties' signatures over the real transaction. `Trigger` requires two datasigs over the state-0 commitment fixed at construction. The trigger exists only to defer the settlement timelock: if the funding output carried the settle branch, the clock would start at funding and an idle channel would expire. One hop of indirection means the clock starts only when a state is broadcast.
 
@@ -95,14 +93,11 @@ The token category is the channel identifier. It is required on both the spent a
 
 `Update` is a ratchet. It requires $c_{next} > c$, preserves the pot, the bytecode and the NFT, and rotates the commitment to $c_{next} \Vert d_{next}$. It moves no value.
 
-`Settle` rebuilds a preimage over the consumed input prefix $[0..m)$ and the produced output prefix $[0..n)$, and requires its hash to equal $d$, gated on `this.age >= delay`. It takes **no signature**: $d$ is a hash, so building a matching transaction requires already knowing the state, and the unforgeable NFT is what makes $d$ trustworthy. Anyone holding the shape *and whatever it asks for* can settle it — normally just a fee coin.
+`Settle` rebuilds a preimage over the consumed input prefix $\[0..m)$ and the produced output prefix $\[0..n)$, and requires its hash to equal $d$, gated on `this.age >= delay`. It takes **no signature**: $d$ is a hash, so building a matching transaction requires already knowing the state, and the unforgeable NFT is what makes $d$ trustworthy. Anyone holding the shape *and whatever it asks for* can settle it — normally just a fee coin.
 
-The preimage commits each covered input's **value and category**, and each covered output's full serialization. The contract bounds the transaction against the counts:
+The preimage commits each covered input's **value and category**, and each covered output's full serialization. The contract bounds the transaction: $\text{inputs.length} \le m + 1$ and $\text{outputs.length} \le n + 1$, with any uncovered slot required tokenless — room for at most one BCH fee input and one BCH change output, and nothing else. Coverage of this ledger's own prevout and burn follows without explicit checks: the identity check puts a token on input $i$ and the termination check puts the burn at output $i$, so neither can occupy the tokenless uncovered slot; hence $m > i$ and $n > i$ are implied. (The implication depends on those two checks and the tokenless checks together; the code comments name them.)
 
-- $m > i$ and $n > i$ (where $i$ is the spending input's index) force the shape to cover this ledger's own prevout and its own burn, pinning the input position and the burn.
-- $\text{inputs.length} \le m + 1$ and $\text{outputs.length} \le n + 1$, with any uncovered slot required tokenless, leave room for at most one BCH fee input and one BCH change output, and nothing else.
-
-Three properties follow. **Input position is contract-enforced**: the preimage contains this ledger's prevout at index $i$, so the digest matches only if this ledger really sits at $i$; two independently signed single-channel states cannot share a transaction. **Every covenant input and every token-bearing output is covered**, because the only uncovered slots are tokenless — so in a batch *every* channel's preimage holds *every* pot, and each signer's balance check sees the whole batch without a coverage convention. **The balance check is self-contained arithmetic**: because input values are committed, a signer checks $\sum \text{outputs}[0..n) = \sum \text{input values}[0..m) - \text{fee}$ from the preimage alone. The arithmetic needs no external context; the *judgment* — which covered inputs are pots, what each party is owed across a batch, who can supply what the shape asks for — does, and stays with the signer (Appendix C).
+Three properties follow. **Input position is contract-enforced**: the preimage contains this ledger's prevout at index $i$, so the digest matches only if this ledger really sits at $i$; two independently signed single-channel states cannot share a transaction. **Every token-bearing input and output is covered**, because the only uncovered slots are tokenless — so in a batch *every* channel's preimage holds *every* pot, and each signer's balance check sees the whole batch without a coverage convention. A tokenless coin can still take the fee slot whatever its script; the payout-uniqueness rule in Appendix C guards against that. **The balance check is self-contained arithmetic**: because input values are committed, a signer checks $\sum \text{outputs}\[0..n) = \sum \text{input values}\[0..m) - \text{fee}$ from the preimage alone. The arithmetic needs no external context; the *judgment* — which covered inputs are pots, what each party is owed across a batch, who can supply what the shape asks for — does, and stays with the signer (Appendix C).
 
 `Close` requires both parties' signatures over the real transaction. It is the only path where a pot-funded fee needs no pre-agreement; on `Settle` the fee must be part of the signed shape.
 
@@ -112,21 +107,18 @@ Three properties follow. **Input position is contract-enforced**: the preimage c
 
 ### Preparation
 
-Parties agree the pot, `delay` and an initial split. The channel category is the txid of the `vout:0` coin whose spending is the genesis transaction. The genesis procedure is co-signed funding:
+The order matters: a funding signature released before the trigger datasigs are held is a hostage. The steps:
 
-1. The funding transaction **is** the genesis. It spends the `vout:0` coin whose txid is the category, and at least one coin of each party. A party whose initial balance is zero still contributes a coin, reclaimed as change.
-2. Before signing, each party checks the outputs: exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot that state 0 commits. No fungibles.
-3. Each party signs its own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`.
-4. A party treats the channel as open when its own funding input is spent in a confirmed transaction — not by the txid, which the other party can re-roll, nor by finding the token.
+1. Agree the pot, `delay`, the initial split, and the `vout:0` coin whose txid is the category.
+2. Instantiate `Ledger`. Build the state-0 settlement shape and its digest. Instantiate `Setup`.
+3. Exchange the **trigger datasigs**, and verify the one received.
+4. Build the funding transaction, which **is** the genesis. Before signing, each party checks its inputs and its outputs: the `vout:0` coin whose txid is the category is among the inputs, with at least one coin of its own; there is exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot that state 0 commits; no fungibles. A party whose initial balance is zero still contributes a coin, reclaimed as change.
+5. Exchange funding signatures, each over its own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`. **Release yours only after step 3.**
+6. Broadcast and confirm. A party treats the channel as open when its own funding input is spent in a confirmed transaction — not by the txid, which the other party can re-roll, nor by finding the token.
 
-Because the pot is inside every digest, the funding amount must be exactly the pot; one satoshi off bricks state 0. Then:
+Because the pot is inside every digest, the funding amount must be exactly the pot; one satoshi off bricks state 0. The input check in step 4 is load-bearing: a funding transaction that spends the category's `vout:0` coin is the one transaction in which the category can come into being, so nobody can hold a minting NFT of it afterwards. Whoever holds the other party's funding signature can broadcast at any later time, so a party that gives up on an open should spend its funding input elsewhere.
 
-5. Instantiate `Ledger`; its locking bytecode becomes a `Setup` constructor argument.
-6. Instantiate `Setup`.
-7. Exchange the **trigger datasigs** and the **state-0 settlement shape**.
-8. Broadcast the co-signed funding and confirm.
-
-Step 7 before step 8 is the reason the trigger floats. A pre-signed trigger transaction would commit to the funding txid, which a co-funder controls until publication. Rerolling their input signature would strand the exit. A datasig commits to no outpoint and survives.
+Step 3 before step 5 is the reason the trigger floats. A pre-signed trigger transaction would commit to the funding txid, which a co-funder controls until publication. Rerolling their input signature would strand the exit. A datasig commits to no outpoint and survives.
 
 ### Activation
 
@@ -149,7 +141,7 @@ After `delay` blocks, anyone holding the shape and whatever it asks for broadcas
 - the payouts;
 - then at most one tokenless fee input and one tokenless change output.
 
-If the fee is taken from the pot, the transaction collapses to $\text{inputs} = m$, $\text{outputs} = n$ with no uncovered slot. The contract re-serialises inputs $[0..m)$ and outputs $[0..n)$ and compares the hash against $d$. The shape is the transaction's own inputs and outputs, not a push.
+If the fee is taken from the pot, the transaction *can* collapse to $\text{inputs} = m$, $\text{outputs} = n$ — but it may also carry one more output, and whoever settles takes what the shape leaves unpaid through it. An agreed fee lets anyone settle without bringing a coin; it does not set the fee the miner sees. The contract re-serialises inputs $\[0..m)$ and outputs $\[0..n)$ and compares the hash against $d$. The shape is the transaction's own inputs and outputs, not a push.
 
 The serialisation is fixed-width and deliberately not Bitcoin-compatible: 9-byte value and token amount, 4-byte length prefixes on variable fields, no CompactSize, no token bitfield. Neither this format nor a consensus-compatible one can tell a fungible-only output from one that also carries an empty-commitment immutable NFT, because introspection returns identical fields for both. That is harmless in a BCH-only pot.
 
@@ -169,7 +161,7 @@ Reaction is uniform. A watchtower needs the latest update tuple (counter, digest
 
 The signature commits to the outpoint, so an *on-chain* update voids it. Off-chain updates do not move the outpoint, though, and an untriggered channel sits on one `Setup` output for its whole life. A released `Close` signature stays valid until that outpoint is spent, so signers must not sign further updates in the meantime. To abandon a pending close, move the outpoint with `Trigger`, or with an `Update` once triggered.
 
-A `Close` can share a transaction with another channel's `Settle`, so a signer must account for every input of the transaction it signs, not only its own balance among the outputs.
+A `Close` can share a transaction with another channel's `Settle` in two cases: when the `Close` spends a coin without a token (an airdrop sweep), and when the settled state covers the closed channel's coin and burn. In the second case the settled shape's payouts stand in for the closed channel's — so a signer must account for every input of the transaction it signs, not only its own balance among the outputs.
 
 `Close` has no identity check, which makes it the only path able to sweep BCH airdropped to the contract address. On a tokenless input the burn requirement simply does not apply.
 
@@ -194,28 +186,30 @@ HTLC expiry must exceed the worst-case close path plus `delay`. For multi-hop ro
 These are sketched rather than implemented. None needs a different primitive.
 
 - **More participants.** Every party's key goes into the message and every party's datasig is required. Reaction stays one uniform rebind.
-- **Multi-asset.** A UTXO holds one token category, so the pot splits into a `Ledger` holding all BCH plus one dust fragment per token. A fragment must recognise the channel's *termination*, not merely its presence: an `Update` carries the 33-byte mutable category on the ledger input too, so input-recognition would let anyone holding an update tuple release a fragment mid-channel. The mark only `Settle` and `Close` can produce is the burn — an output carrying the 33-byte category on a bare `OP_RETURN`. A fragment requires that output, taking its index as an argument so joint batches stay possible. The input prefix does **not** make "every fragment spent in the same `Settle`" a contract property: a record holds value and category, which identifies a ledger but not a fragment, since anyone can hold that category's tokens and a fragment brings an *amount* the record omits. A fragment design needs the covered inputs' locking bytecode and token amount. The token rule changes form with fragments: no token output beyond what the covered fragments bring.
+- **Multi-asset.** A UTXO holds one token category, so the pot splits into a `Ledger` holding all BCH plus one dust fragment per token. A fragment must recognise the channel's *termination*, not merely its presence: an `Update` carries the 33-byte mutable category on the ledger input too, so input-recognition would let anyone holding an update tuple release a fragment mid-channel. The mark only `Settle` and `Close` can produce is the burn — an output carrying the 33-byte category on a bare `OP_RETURN`. A fragment requires that output, taking its index as an argument so joint batches stay possible. The bounds give a fragment design two things: a fragment spent in a `Settle` is necessarily a covered input, and its tokens go where the shape says or are destroyed — so "no token output beyond what the covered fragments bring" is checkable from the preimage, with the second half that every token a fragment brings needs a pinned output or it is lost. What is still missing: an input record holds value and category, which identifies a ledger but not a fragment, since anyone can hold that category's tokens and a fragment brings an *amount* the record omits. A fragment design needs the covered inputs' locking bytecode and token amount. The genesis precondition matters more here: a party holding a minting NFT of the category could produce the burn at will, which the co-signed genesis excludes.
 - **Refresh and splicing.** A refresh function would have to omit the template check and validate the new script another way. If it resets the counter, the message must carry an epoch so datasigs cannot replay across incarnations.
 - **Self-financing watchtowers** via a bounty output in the rebind.
 
 ## Validation
 
-An independent review ran the full lifecycle against libauth's `BCH_2026_05` VM and against Bitcoin Cash Node 29.0.0 in regtest under standard relay policy, with a separate implementation of the settlement hash. Every passing `Settle` is a byte-for-byte agreement between the two. At revision 2 (280 bytes) the review confirmed:
+Validation runs were performed by mainnet_pat using Claude Fable, against libauth's `BCH_2026_05` VM and Bitcoin Cash Node 29.0.0 in regtest under standard relay policy, with a separate implementation of the settlement hash. Every passing `Settle` is a byte-for-byte agreement between the two. The runs confirmed:
 
 - The trigger datasigs survived a re-rolled funding txid.
 - One update tuple bound onto states 0, 3, 7 and 8.
 - A keyless watchtower answered a stale state.
-- Batched updates worked.
+- Batched updates worked; a joint batch settles only when each state covers both ledgers and both burns.
+- The transaction-shape bounds accept exactly the transactions the rule allows (a search over 1,513 candidates), on both networks.
 - Every row of the security table held, with the signer-rule qualifications noted there.
+- The co-signed genesis procedure refuses altered outputs, and a re-rolled funding signature changes only the txid.
 
-**Revision 3 (316 bytes) is pending the reviewer's re-run.** The digest format is unchanged, so the hash-parity results carry over; what must be re-measured is the unpadded capacity ladder (the larger redeem script changes the op-cost budget) and the new transaction-shape bounds, including a batch and a `Close`-sharing transaction. The padded ceiling is preimage-bound and unchanged.
+Revision 3.1's removal of the two implied checks was verified behaviour-identical on the bounds search. **Pending: the unpadded capacity ladder on the 306-byte build**; the padded ceiling is preimage-bound and measured.
 
 ## Security Analysis
 
 | Vector | Bound |
 |---|---|
 | Redirect the pot | digest over the input and output prefixes |
-| Co-spend one output list across settlements | contract pins input position (`m > i`) and burn (`n > i`); all covenant inputs and token outputs covered |
+| Co-spend one output list across settlements | contract pins input position and burn (implied by the bounds); all token-bearing inputs and outputs covered |
 | Under-paying batch | every channel covers every pot; the signer's balance check rejects a short total (a short *share* needs the fallback rule) |
 | Reduce the pot | signer's balance check from committed input values; the judgment of which inputs are pots stays with the signer |
 | Steal via stale state | rebind within `delay − 1` |
@@ -229,8 +223,9 @@ An independent review ran the full lifecycle against libauth's `BCH_2026_05` VM 
 | No dispute window | $1 \le$ `delay` $\le 65535$; effective window `delay − 1` |
 | Stale `Close` | no update after releasing a `Close` signature |
 | `Close` flag abuse | signer accepts only `SIGHASH_ALL \| SIGHASH_UTXOS` |
+| Funding hostage | trigger datasigs exchanged before funding signatures are released |
 
-The contract forces $m > i$, $n > i$, and at most one tokenless uncovered input and output. A shape with $n = i + 1$ pins the burn but no payout, handing the pot to whoever settles; signers require at least one payout ($n \ge i + 2$). The balance, the exclusion of foreign burns outside a deliberate batch, the ledgers-only input prefix, and the per-party shares remain signer rules.
+The contract's bounds imply $m > i$ and $n > i$. A shape with $n = i + 1$ pins the burn but no payout, handing the pot to whoever settles; signers require at least one payout ($n \ge i + 2$). The balance, the exclusion of foreign burns outside a deliberate batch, the ledgers-only input prefix, and the per-party shares remain signer rules.
 
 The design converts a punitive deterrent into a liveness obligation. Breaching costs one fee and gains nothing when answered, so griefing is cheap and unpunished. A watchtower that goes dark for `delay` costs the balance.
 
@@ -238,7 +233,7 @@ The design converts a punitive deterrent into a liveness obligation. Breaching c
 
 - **`delay` is a statute of limitations.** After it expires, a confirmed stale settlement is final.
 - **Batched settlement needs jointly signed shapes**, each covering the others' burns and pots, all signed in one session. A session that stops halfway, or one channel settling alone, can strand the other until both sign something newer; signers pre-sign an ordinary fallback state at counter $c+1$ before any joint state at $c$. The joint state at $c$ is signed *below* the fallback's counter, which is safe only because its balances equal the fallback's. A watchtower answers an older state with the newest tuple it holds — the fallback — so a batch settles only while every party and every tower lets counter $c$ stand. Unilateral settles are one channel per transaction at input 0; `Close` remains the interactive joint exit.
-- **Settle capacity.** `Settle` rebuilds the preimage within an operation-cost budget of $(41 + \text{unlocking length}) \times 800$, and the preimage is one stack item capped at 10,000 bytes. The preimage is 46 bytes of header, plus per covered input $9 + 4 + \text{category length}$, plus per covered output $30 + \text{category} + \text{commitment} + \text{script lengths}$ (a burn is 64 bytes, a P2PKH payout 55, a P2SH32 payout 65). The padded ceiling is **178 P2PKH or 151 P2SH32 payouts** behind the burn, fixed by the 10,000-byte limit. The **unpadded line is op-cost-bound and pending re-measurement on the 316-byte build** (it was burn + 34 P2PKH / 33 P2SH32 at 280 bytes). Beyond 1,650 unlocking bytes, padding relies on the 2026 standardness change.
+- **Settle capacity.** `Settle` rebuilds the preimage within an operation-cost budget of $(41 + \text{unlocking length}) \times 800$, and the preimage is one stack item capped at 10,000 bytes. The preimage is 46 bytes of header, plus per covered input $9 + 4 + \text{category length}$, plus per covered output $30 + \text{category} + \text{commitment} + \text{script lengths}$ (a burn is 64 bytes, a P2PKH payout 55, a P2SH32 payout 65). The padded ceiling is **178 P2PKH or 151 P2SH32 payouts** behind the burn (176 / 149 in a batch of two), fixed by the 10,000-byte limit. The **unpadded line is op-cost-bound and pending re-measurement on the 306-byte build**; at 316 bytes it was burn + 36 P2PKH / 35 P2SH32 (34 / 33 in a batch of two), and removing 10 redeem bytes costs 8,000 budget units, so expect roughly one payout fewer. Beyond 1,650 unlocking bytes, padding relies on the 2026 standardness change.
 - **Envelope risk.** Two independent implementations of the settlement hash must agree byte-for-byte, input prefix included. A divergence bricks the channel at settle time. A diff harness is mandatory.
 - **Variable `m`, `n` depend on loops.** Without them the counts are fixed and the checks unrolled. The protocol is unchanged.
 - **Interactivity at open**, as with any shared 2-of-2 funding.
@@ -253,7 +248,7 @@ Where BTC still waits on a signature flag, BCH gets the primitive by composition
 
 ## Appendix A — `Setup`
 
-Written in CashScript[\[18\]](https://cashscript.org/docs/language/contracts). Unlocking data is pushed in reverse declaration order, followed by the function selector; the artifact ABI is authoritative. `Trigger`: `<sigB> <sigA> <0>`. `Close`: `<sigB> <sigA> <1>`.
+Written in CashScript[\[18\]](https://cashscript.org/docs/language/contracts). The appendices are the canonical source; compile them with `cashc` and your artifact's ABI is authoritative for push order. Unlocking data is pushed in reverse declaration order, followed by the function selector. `Trigger`: `<sigB> <sigA> <0>`. `Close`: `<sigB> <sigA> <1>`.
 
 ```solidity
 pragma cashscript ^0.14.0;
@@ -340,13 +335,13 @@ function parseStateCommitment(bytes stateCommitment) returns (int, bytes32) {
 }
 
 // Rebuilds a preimage over the consumed input prefix [0..m) and the produced
-// output prefix [0..n). Settle enforces m > i and n > i, so this ledger's own
-// prevout (input i) and its burn (output i) are always covered: that pins the
-// input position in the contract and lets the signer balance the shape from
-// the preimage alone:
+// output prefix [0..n). The bounds in Settle imply m > i and n > i (this
+// ledger's input and its burn carry tokens, so neither can be the tokenless
+// uncovered slot): the input position is pinned in the contract, and the
+// signer can balance the shape from the preimage alone:
 //   sum(outputs[0..n)) == sum(input values[0..m)) - agreed pot-fee.
-// The transaction bounds below make every covenant input and every token
-// output covered, so in a batch each signer's check sees every pot.
+// Every token-bearing input and output is covered, so in a batch each
+// signer's check sees every pot.
 function settlementHash(bytes ledgerTokenCategory, int counter, int m, int n) returns (bytes32) {
     bytes pre = TAG_SETTLE + ledgerTokenCategory
               + toPaddedBytes(counter, 4) + toPaddedBytes(m, 4) + toPaddedBytes(n, 4);
@@ -409,13 +404,12 @@ contract Ledger(
         require(tx.inputs[this.activeInputIndex].tokenCategory == ledgerTokenCategory,
                 "Settle: identity mismatch, use Close to recover");
 
-        // cover this ledger's own prevout and its burn: pins the input position
-        require(m > this.activeInputIndex, "Settle: input prefix must cover this ledger");
-        require(n > this.activeInputIndex, "Settle: output prefix must cover the burn");
+        // m > i and n > i are implied by the bounds below: this ledger's input
+        // (identity check) and its burn (termination check) carry a token, so
+        // neither can be the one tokenless uncovered slot. Do not remove the
+        // identity, termination or tokenless checks without restoring these.
+        console.log("Settle: builder must choose m > activeInputIndex and n > activeInputIndex");
 
-        // at most one uncovered input and output, each tokenless: a BCH fee coin
-        // and BCH change, nothing else. Every covenant input and token output is
-        // therefore covered, so a batch's every shape sees every pot.
         require(tx.inputs.length <= m + 1, "Settle: too many inputs");
         require(tx.outputs.length <= n + 1, "Settle: too many outputs");
         if (tx.inputs.length == m + 1) {
@@ -450,9 +444,9 @@ contract Ledger(
 These are things the contract cannot enforce. **Build each preimage yourself from the agreed balances, and sign only a digest you have computed. The rules below describe what you build; a state is not safe because it passes them.** A signer that instead validates a counterparty-proposed state against this list will accept states that cost it.
 
 **Genesis**
-- The funding transaction is the genesis, co-signed: it spends the `vout:0` coin whose txid is the category, and at least one coin of each party (a zero-balance party contributes a coin reclaimed as change).
-- Before signing, each party checks: exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot state 0 commits; no fungibles. The contracts never read the genesis commitment; `Trigger` writes the first 36-byte commitment.
-- Each party signs its own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`, and treats the channel open when its own input is spent in a confirmed transaction — not by txid or by finding the token.
+- Follow Preparation's order: trigger datasigs exchanged and verified **before** any funding signature is released. Whoever holds your funding signature can broadcast later; if you abandon an open, spend your funding input elsewhere.
+- Before signing the funding, check inputs and outputs: the category's `vout:0` coin is among the inputs, with at least one coin of your own; exactly one token output, the mutable NFT of the category, on the `Setup` address, holding **exactly** the pot state 0 commits; no fungibles. The contracts never read the genesis commitment; `Trigger` writes the first 36-byte commitment.
+- Sign your own inputs with `SIGHASH_ALL | SIGHASH_UTXOS`; treat the channel open when your own input is spent in a confirmed transaction — not by txid or by finding the token.
 - $1 \le$ `delay` $\le 65535$, sized above the worst-case close path; the effective response window is `delay − 1`, so use at least 2. `delay` is a raw BIP68 operand: 0, 65536, bit 22 and bit 31 all remove or distort the window.
 
 **Signer: counters and ordering**
@@ -460,16 +454,16 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 - Receiving: never treat $c_{next}$ as current until its shape and both datasigs are held; retain the last fully signed state until then. Sending: releasing your datasig for $c_{next}$ lets the counterparty publish it, so count it possible until a higher state is fully signed.
 
 **Signer: settlement shape**
-- Choose $m, n$ with $m > i$, $n > i$ and $n \ge i + 2$ (at least one payout). Single-channel settles place the ledger at input 0. The contract bounds the transaction to at most one tokenless fee input and one tokenless change output beyond the prefixes; if the fee comes from the pot, $\text{inputs} = m$ and $\text{outputs} = n$.
-- **The input prefix holds ledgers only**: $m = 1$ for a single channel; in a batch, exactly the batch's ledgers, each recognised by its 33-byte category and its pot. A plain coin inside the prefix inflates both sides of the balance and hands the settler a coin only they can supply.
+- Choose $m, n$ with $m > i$, $n > i$ (contract-implied) and $n \ge i + 2$ (at least one payout). Single-channel settles place the ledger at input 0. The contract bounds the transaction to at most one tokenless fee input and one tokenless change output beyond the prefixes.
+- **The input prefix holds ledgers only**: $m = 1$ for a single channel; in a batch, exactly the batch's ledgers, each recognised by its 33-byte category and its pot. A plain coin inside the prefix inflates both sides of the balance: whoever settles has to bring a coin of exactly that value, and the shape pays it out.
 - The burn sits at output $i$: mutable, `OP_RETURN`, zero value, empty commitment.
 - Balance: $\sum \text{outputs}\[0..n) = \sum \text{input values}\[0..m) - \text{agreed pot-fee}$.
 - **A joint shape pays each party the sum of what the fallback states pay it**, less its share of any agreed fee. Totals balancing is not enough; shares must match.
-- **No token output other than the burns of the covered ledgers.** A pinned token only one party holds makes the state settleable by that party alone.
+- **No token output other than the burns of the covered ledgers.** A pinned token makes the state settleable by nobody, or, if the settlement itself creates its category, only by the holder of the coin that creates it.
 - No other channel's burn unless co-signing a joint batch whose every shape you sign in the same session.
 - Before signing joint states at counter $c$, fully sign an ordinary fallback state at $c+1$ for each channel with the same balances.
 - The settlement is a standard transaction: no output below dust, only standard output scripts, and `OP_RETURN` scripts of at most 222 bytes in total beside the burn (the limit is on locking bytecode, opcodes included; each further burn in a batch costs one more byte).
-- Payout scripts are used by no other channel or contract the counterparty could co-spend.
+- Payout scripts are used by no other channel or contract the counterparty could co-spend — including contracts that release a tokenless coin on seeing your payout, which could take the fee slot.
 - `Settle` passes a local VM evaluation, with padding if needed; the preimage must be at most 10,000 bytes. A passing script is not a buildable transaction — check you can supply every covered input and pinned token.
 
 **Signer: close**
@@ -488,24 +482,49 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 
 **Builder**
 - Select UTXOs by token, not by address.
-- Place the ledger at the input index its shape pins; the fee input is the single uncovered input, change the single uncovered output.
+- Place the ledger at the input index its shape pins. The fee comes from one coin, without a token, as the single uncovered input; change is the single uncovered output. A wallet with several small coins, or its satoshis on token outputs, must consolidate first.
 - Use transaction version 2 and sequence `delay` on the `Settle` input.
 - Tokenless UTXOs are `Close`-only.
 
 ## Revisions
 
-**Revision 3**, contract change (316 bytes), pending re-review:
-- `Settle` bounds the transaction to $\text{inputs.length} \le m+1$ and $\text{outputs.length} \le n+1$, with any uncovered slot tokenless. Every covenant input and token output is therefore covered, so a batch's every shape sees every pot without a coverage convention, and no token-bearing output escapes the hash. The fee-from-pot case ($\text{inputs}=m$, $\text{outputs}=n$) is preserved. The digest format is unchanged from revision 2.
-- Appendix C gains the build-don't-validate head sentence and three economic rules (ledgers-only input prefix, per-party shares via the fallbacks, no token output beyond the burns), the co-signed genesis procedure, and the `Close`-input accounting rule.
-- Capacity: padded ceiling 178 P2PKH / 151 P2SH32 (preimage-bound); unpadded line pending re-measurement.
+**Revision 3.1**
+- Contract: removed the explicit `m > i` / `n > i` checks (306 bytes) — implied
+  by the transaction bounds, since the ledger's input and its burn carry tokens
+  and cannot occupy the tokenless uncovered slot.
+- Procedure: Preparation reordered so trigger datasigs are held before any
+  funding signature is released (a funding signature given first is a hostage);
+  the funding checklist now covers the inputs, not only the outputs.
+- Wording edits.
 
-**Revision 2**, from a second independent validation:
-- The settlement digest commits the consumed input prefix (value and category) alongside the output prefix, with signer-chosen $m, n$; `Settle` enforces $m > i$ and $n > i$. This makes input position and burn placement contract properties and the balance arithmetic self-contained, closing the stale-signer co-spend path. The digest format breaks cleanly from revision 1.
-- Both contracts take the category as `bytes33`; `Close` signatures restricted to `SIGHASH_ALL | SIGHASH_UTXOS`; joint batches carry a liveness caveat and a pre-signed fallback rule.
+**Revision 3**
+- Contract: the settling transaction is bounded to at most one uncovered input
+  and one uncovered output, both tokenless — every token-bearing input and
+  output falls under the digest, and every channel of a batch sees every pot.
+  Digest format unchanged.
+- Procedure: co-signed genesis procedure written down; the funding must hold
+  exactly the pot, which is now inside every digest.
+- Wording edits.
 
-**Revision 1**, from the first validation:
-- `Settle` and `Close` burn the NFT explicitly to `OP_RETURN` at the spending index, closing co-spending and immutable-downgrade survivors.
-- The settle loop was rewritten; `Settle` takes padding; the HTLC operand order, theft response, dependency table and `Close` section were corrected; Appendix C was extended.
+**Revision 2**
+- Contract: the settlement digest also commits the consumed input prefix
+  (value and category), with signer-chosen `m`, `n` — pins the input position
+  and makes the balance check self-contained, and breaks the format so a
+  revision-1 signer cannot produce co-spendable states. Category typed
+  `bytes33`.
+- Procedure: signers build preimages rather than validate proposed ones;
+  ledgers-only input prefix, per-party shares checked against the fallback
+  states, no foreign token outputs; `Close` restricted to
+  `SIGHASH_ALL | SIGHASH_UTXOS`; joint batches require pre-signed fallbacks.
+- Wording edits.
+
+**Revision 1**
+- Contract: `Settle` and `Close` burn the NFT explicitly to `OP_RETURN` at the
+  spending index — no survivor, including an immutable downgrade; settle loop
+  rewritten and a padding argument added for operation-cost headroom.
+- Procedure: Appendix C extended — `delay` range, counter bounds, stale-`Close`
+  rule, dust and VM-evaluation checks.
+- Wording edits (HTLC operand order, theft response, dependencies).
 
 ## License
 
@@ -513,7 +532,7 @@ These are things the contract cannot enforce. **Build each preimage yourself fro
 
 ## Acknowledgments
 
-The update layer is Decker, Russell & Osuntokun's[\[3\]](https://blockstream.com/eltoo.pdf). The outpoint-free authorisation pattern is adapted from the BCH/Monero swaplock, which uses adaptor signatures[\[19\]](https://raw.githubusercontent.com/LLFourn/one-time-VES/master/main.pdf) where this construction uses plain data signatures. Thanks to mainnet_pat & Claude Fable for the validation reports behind revisions 1, 2 and 3, to the CashScript maintainers for user-defined functions, and to the CashTokens authors for the commitment field the state lives in.
+The update layer is Decker, Russell & Osuntokun's[\[3\]](https://blockstream.com/eltoo.pdf). The outpoint-free authorisation pattern is adapted from the BCH/Monero swaplock, which uses adaptor signatures[\[19\]](https://raw.githubusercontent.com/LLFourn/one-time-VES/master/main.pdf) where this construction uses plain data signatures. Thanks to the CashScript maintainers for user-defined functions, and to the CashTokens authors for the commitment field the state lives in.
 
 ## References
 
